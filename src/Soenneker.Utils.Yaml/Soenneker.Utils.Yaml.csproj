@@ -45,8 +45,8 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Extensions.JsonElements" Version="11.0.130" />
-        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2829" />
+        <PackageReference Include="Soenneker.Extensions.JsonElements" Version="11.0.131" />
+        <PackageReference Include="Soenneker.Utils.Json" Version="11.0.2831" />
         <PackageReference Include="YamlDotNet" Version="18.1.1" />
     </ItemGroup>
 </Project>
