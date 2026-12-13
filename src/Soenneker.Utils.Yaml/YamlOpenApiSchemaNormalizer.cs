@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -15,27 +14,38 @@ internal static class YamlOpenApiSchemaNormalizer
 {
     internal static JsonObject? Normalize(IDictionary document)
     {
-        var counts = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+        // A repeated node is shared. Only repeats on the current path indicate cycles.
         var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        IEnumerable<object> Children(object value) => value is IDictionary map ? map.Values.Cast<object>().Where(v => v is IDictionary or IList)
-            : value is IList list ? list.Cast<object>().Where(v => v is IDictionary or IList) : [];
-        bool hasCycle = false;
         var active = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        void Count(object value)
+        HashSet<object>? shared = null;
+        bool hasCycle = false;
+
+        static IEnumerable Children(object value) => value is IDictionary map ? map.Values : (IList)value;
+
+        void Visit(object value)
         {
-            if (active.Contains(value)) hasCycle = true;
-            counts[value] = counts.GetValueOrDefault(value) + 1;
-            if (!visited.Add(value)) return;
+            if (!visited.Add(value))
+            {
+                (shared ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(value);
+                hasCycle |= active.Contains(value);
+                return;
+            }
+
             active.Add(value);
-            foreach (object child in Children(value)) Count(child);
+            foreach (object? child in Children(value))
+                if (child is IDictionary or IList)
+                    Visit(child);
             active.Remove(value);
         }
-        Count(document);
-        if (!hasCycle) return null;
-        var shared = new HashSet<object>(counts.Where(p => p.Value > 1).Select(p => p.Key), ReferenceEqualityComparer.Instance);
+
+        Visit(document);
+        if (!hasCycle || shared is null) return null;
+
         var pending = new Queue<object>(shared);
         while (pending.TryDequeue(out object? container))
-            foreach (object child in Children(container)) if (shared.Add(child)) pending.Enqueue(child);
+            foreach (object? child in Children(container))
+                if (child is IDictionary or IList && shared.Add(child))
+                    pending.Enqueue(child);
 
         var names = new Dictionary<object, string>(ReferenceEqualityComparer.Instance);
         var schemas = new JsonObject();
@@ -51,7 +61,9 @@ internal static class YamlOpenApiSchemaNormalizer
             if (names.TryGetValue(value, out string? name)) return name;
             string stem = "Yaml_" + Regex.Replace(hint, "[^a-zA-Z0-9_]", "_");
             if (stem.Length > 100) stem = stem[..100];
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hint)))[..10];
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(Encoding.UTF8.GetBytes(hint), digest);
+            string hash = Convert.ToHexString(digest[..5]);
             name = stem + "_" + hash;
             while (!usedNames.Add(name)) name += "Value";
             names[value] = name;
@@ -72,7 +84,10 @@ internal static class YamlOpenApiSchemaNormalizer
                         foreach (DictionaryEntry entry in map) result[Convert.ToString(entry.Key, CultureInfo.InvariantCulture)!] = Plain(entry.Value);
                         return result;
                     }
-                    return new JsonArray(((IList)value).Cast<object?>().Select(Plain).ToArray());
+                    var array = new JsonArray();
+                    foreach (object? item in (IList)value)
+                        array.Add(Plain(item));
+                    return array;
                 }
                 finally { plainActive.Remove(value); }
             }
@@ -112,7 +127,12 @@ internal static class YamlOpenApiSchemaNormalizer
                     result[key] = values;
                 }
                 else if (key is "oneOf" or "anyOf" or "allOf" or "prefixItems" && child is IList branches)
-                    result[key] = new JsonArray(branches.Cast<object?>().Select((branch, index) => Schema(branch, next + index)).ToArray());
+                {
+                    var array = new JsonArray();
+                    foreach (object? branch in branches)
+                        array.Add(Schema(branch, next + array.Count));
+                    result[key] = array;
+                }
                 else if (key is "items" or "additionalProperties" or "not" or "contains" or "propertyNames" or "if" or "then" or "else" or "unevaluatedProperties" or "unevaluatedItems" or "contentSchema")
                     result[key] = Schema(child, next);
                 else result[key] = Plain(child);
@@ -121,7 +141,13 @@ internal static class YamlOpenApiSchemaNormalizer
         }
         JsonNode? OpenApi(object? value, string hint)
         {
-            if (value is IList list) return new JsonArray(list.Cast<object?>().Select((entry, index) => OpenApi(entry, hint + index)).ToArray());
+            if (value is IList list)
+            {
+                var array = new JsonArray();
+                foreach (object? item in list)
+                    array.Add(OpenApi(item, hint + array.Count));
+                return array;
+            }
             if (value is not IDictionary map) return Plain(value);
             if (names.ContainsKey(value)) return Schema(value, hint);
             var result = new JsonObject();

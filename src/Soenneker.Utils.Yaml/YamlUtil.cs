@@ -393,7 +393,7 @@ public sealed class YamlUtil : IYamlUtil
         if (value is IDictionary document && (document.Contains("openapi") || document.Contains("swagger")) &&
             YamlOpenApiSchemaNormalizer.Normalize(document) is { } normalized)
         {
-            using JsonDocument json = JsonDocument.Parse(normalized.ToJsonString());
+            using JsonDocument json = JsonSerializer.SerializeToDocument(normalized, LibraryJsonContext.Get<System.Text.Json.Nodes.JsonObject>());
             return json.RootElement.JsonElementToObject();
         }
         return YamlObjectToJsonSafe(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
@@ -418,6 +418,14 @@ public sealed class YamlUtil : IYamlUtil
 
         try
         {
+            if (value is List<object?> items)
+            {
+                var result = new List<object?>(items.Count);
+                foreach (object? item in items)
+                    result.Add(YamlObjectToJsonSafe(item, recursionStack));
+                return result;
+            }
+
             if (value is IDictionary dict)
             {
                 var result = new Dictionary<string, object?>(dict.Count, StringComparer.Ordinal);
