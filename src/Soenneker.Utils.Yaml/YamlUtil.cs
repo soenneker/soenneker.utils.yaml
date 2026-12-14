@@ -91,7 +91,7 @@ public sealed class YamlUtil : IYamlUtil
             return "{}";
 
         object? obj = DeserializeForJson(yaml);
-        object? jsonSafe = YamlObjectToJsonSafe(obj);
+        object? jsonSafe = YamlObjectToJsonSafe(obj, yaml);
 
         return jsonSafe is null ? null : JsonUtil.Serialize(jsonSafe, LibraryJsonContext.Get<object>());
     }
@@ -101,8 +101,8 @@ public sealed class YamlUtil : IYamlUtil
         if (yaml.IsNullOrWhiteSpace())
             return string.Empty;
 
-        object? obj = FromYaml(Normalize(yaml));
-        object? jsonSafe = YamlObjectToJsonSafe(obj);
+        object? obj = DeserializeForJson(yaml, strict: false);
+        object? jsonSafe = YamlObjectToJsonSafe(obj, yaml);
 
         return ToYaml(jsonSafe);
     }
@@ -113,14 +113,32 @@ public sealed class YamlUtil : IYamlUtil
             return "{}";
 
         object? obj = DeserializeForJson(yaml);
-        object? jsonSafe = YamlObjectToJsonSafe(obj);
+        object? jsonSafe = YamlObjectToJsonSafe(obj, yaml);
 
         return JsonSerializer.Serialize(jsonSafe, options);
     }
 
-    private object? DeserializeForJson(string yaml)
+    private object? DeserializeForJson(string yaml, bool strict = true)
     {
-        using var reader = new StringReader(Normalize(yaml));
+        string text = FixTabsInIndentation(yaml);
+        try
+        {
+            return strict ? ParseDocument(text) : FromYaml(text);
+        }
+        catch (YamlException ex) when (ex is not MaximumRecursionLevelReachedException)
+        {
+            // Only repair syntax errors. Duplicate keys and other strict-mode failures must still propagate.
+            string repaired = NormalizeYamlLines(text);
+            if (ReferenceEquals(text, repaired) || (strict && IsValidYaml(text)))
+                throw;
+
+            return strict ? ParseDocument(repaired) : FromYaml(repaired);
+        }
+    }
+
+    private static object? ParseDocument(string text)
+    {
+        using var reader = new StringReader(text);
         var parser = new Parser(reader);
         parser.Consume<StreamStart>();
         object? result = _jsonDeserializer.Deserialize<object>(parser);
@@ -337,6 +355,9 @@ public sealed class YamlUtil : IYamlUtil
         if (string.IsNullOrWhiteSpace(yaml))
             return string.Empty;
 
+        if (yaml[0] != '\uFEFF' && !yaml.AsSpan().ContainsAny('\r', '\t'))
+            return yaml;
+
         var requiresNormalization = yaml[0] == '\uFEFF';
         var atLineStart = true;
 
@@ -388,18 +409,20 @@ public sealed class YamlUtil : IYamlUtil
         return builder.ToString();
     }
 
-    private static object? YamlObjectToJsonSafe(object? value)
+    private static object? YamlObjectToJsonSafe(object? value, string yaml)
     {
-        if (value is IDictionary document && (document.Contains("openapi") || document.Contains("swagger")) &&
+        // Only anchors and aliases can produce a cyclic graph.
+        bool mayHaveAliases = yaml.Contains('&') && yaml.Contains('*');
+        if (mayHaveAliases && value is IDictionary document && (document.Contains("openapi") || document.Contains("swagger")) &&
             YamlOpenApiSchemaNormalizer.Normalize(document) is { } normalized)
         {
             using JsonDocument json = JsonSerializer.SerializeToDocument(normalized, LibraryJsonContext.Get<System.Text.Json.Nodes.JsonObject>());
             return json.RootElement.JsonElementToObject();
         }
-        return YamlObjectToJsonSafe(value, new HashSet<object>(ReferenceEqualityComparer.Instance));
+        return YamlObjectToJsonSafe(value, mayHaveAliases ? new HashSet<object>(ReferenceEqualityComparer.Instance) : null);
     }
 
-    private static object? YamlObjectToJsonSafe(object? value, HashSet<object> recursionStack)
+    private static object? YamlObjectToJsonSafe(object? value, HashSet<object>? recursionStack)
     {
         if (value is null)
             return null;
@@ -411,9 +434,9 @@ public sealed class YamlUtil : IYamlUtil
         if (value is int or long or double or float or decimal or short or byte or sbyte or uint or ulong or ushort)
             return value;
 
-        bool shouldTrack = ShouldTrackByReference(value);
+        bool shouldTrack = recursionStack is not null && ShouldTrackByReference(value);
 
-        if (shouldTrack && !recursionStack.Add(value))
+        if (shouldTrack && !recursionStack!.Add(value))
             return null;
 
         try
@@ -423,6 +446,14 @@ public sealed class YamlUtil : IYamlUtil
                 var result = new List<object?>(items.Count);
                 foreach (object? item in items)
                     result.Add(YamlObjectToJsonSafe(item, recursionStack));
+                return result;
+            }
+
+            if (value is Dictionary<object, object?> mapping)
+            {
+                var result = new Dictionary<string, object?>(mapping.Count, StringComparer.Ordinal);
+                foreach ((object key, object? item) in mapping)
+                    result[key as string ?? key.ToString() ?? string.Empty] = YamlObjectToJsonSafe(item, recursionStack);
                 return result;
             }
 
@@ -467,7 +498,7 @@ public sealed class YamlUtil : IYamlUtil
         finally
         {
             if (shouldTrack)
-                recursionStack.Remove(value);
+                recursionStack!.Remove(value);
         }
     }
 
