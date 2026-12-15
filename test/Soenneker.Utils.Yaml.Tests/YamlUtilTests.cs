@@ -191,7 +191,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     {
         const string json = """{"name":"bar","count":5}""";
 
-        string result = _util.JsonToYaml(json);
+        string? result = _util.JsonToYaml(json);
 
         result.Should()
               .NotBeNullOrWhiteSpace()
@@ -202,7 +202,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     [Test]
     public void JsonToYaml_null_returns_empty_string()
     {
-        string result = _util.JsonToYaml(null);
+        string? result = _util.JsonToYaml(null);
 
         result.Should()
               .Be(string.Empty);
@@ -211,7 +211,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     [Test]
     public void JsonToYaml_whitespace_returns_empty_string()
     {
-        string result = _util.JsonToYaml("   ");
+        string? result = _util.JsonToYaml("   ");
 
         result.Should()
               .Be(string.Empty);
@@ -222,7 +222,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     {
         const string yaml = "name: baz\ncount: 7";
 
-        string result = _util.YamlToJson(yaml);
+        string? result = _util.YamlToJson(yaml);
 
         result.Should()
               .NotBeNullOrWhiteSpace()
@@ -234,7 +234,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     [Test]
     public void YamlToJson_null_returns_empty_object_json()
     {
-        string result = _util.YamlToJson(null);
+        string? result = _util.YamlToJson(null);
 
         result.Should()
               .Be("{}");
@@ -243,7 +243,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     [Test]
     public void YamlToJson_whitespace_returns_empty_object_json()
     {
-        string result = _util.YamlToJson("  \n  ");
+        string? result = _util.YamlToJson("  \n  ");
 
         result.Should()
               .Be("{}");
@@ -292,7 +292,7 @@ public sealed class YamlUtilTests : HostedUnitTest
                                 type: string
                             """;
 
-        string result = _util.YamlToJson(yaml)!;
+        string? result = _util.YamlToJson(yaml)!;
         using JsonDocument document = JsonDocument.Parse(result);
 
         document.RootElement.GetProperty("properties").GetProperty("type").GetProperty("description").GetString().Should()
@@ -306,7 +306,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     {
         const string yaml = "info:\n  description: |\n  \n    Paperless document description.";
 
-        string result = _util.YamlToJson(yaml)!;
+        string? result = _util.YamlToJson(yaml)!;
 
         result.Should()
               .Contain("Paperless document description.");
@@ -394,8 +394,8 @@ public sealed class YamlUtilTests : HostedUnitTest
     {
         const string yaml = "a: 1\nb: two\nlist:\n  - x\n  - y";
 
-        string json = _util.YamlToJson(yaml);
-        string backToYaml = _util.JsonToYaml(json);
+        string? json = _util.YamlToJson(yaml);
+        string? backToYaml = _util.JsonToYaml(json);
 
         backToYaml.Should()
                   .Contain("a")
@@ -410,8 +410,8 @@ public sealed class YamlUtilTests : HostedUnitTest
     {
         const string json = """{"x":1,"y":"hello","items":[1,2,3]}""";
 
-        string yaml = _util.JsonToYaml(json);
-        string backToJson = _util.YamlToJson(yaml);
+        string? yaml = _util.JsonToYaml(json);
+        string? backToJson = _util.YamlToJson(yaml);
 
         backToJson.Should()
                   .Contain("x")
