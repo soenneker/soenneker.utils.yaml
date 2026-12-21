@@ -20,6 +20,16 @@ public sealed class YamlUtilTests : HostedUnitTest
     }
 
     [Test]
+    public void Nested_sequences_preserve_values_and_mapping_keys()
+    {
+        using var json = JsonDocument.Parse(_util.YamlToJson("items:\n  - [1, 2]\n  - [{key: value}, null]")!);
+        JsonElement items = json.RootElement.GetProperty("items");
+        items[0][1].GetInt32().Should().Be(2);
+        items[1][0].GetProperty("key").GetString().Should().Be("value");
+        items[1][1].ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Test]
     [Arguments(false, "root:\n  name: first\n  name: second")]
     [Arguments(true, "root:\n  name: first\n  name: second")]
     [Arguments(false, "root: {name: first, name: second}")]
@@ -425,6 +435,7 @@ public sealed class YamlUtilTests : HostedUnitTest
     [Arguments("\uFEFFa: b\n", "a: b\n")]
     [Arguments("a: b\rc: d\r", "a: b\nc: d\n")]
     [Arguments("a: b\r\nc: d\r", "a: b\nc: d\n")]
+    [Arguments("a: b\u2028c\r\nd: e\u0085f\r", "a: b\u2028c\nd: e\u0085f\n")]
     public void IndentationPreservesLineBoundaries(string yaml, string expected)
     {
         _util.FixTabsInIndentation(yaml).Should().Be(expected);

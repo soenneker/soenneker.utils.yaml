@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -25,6 +26,7 @@ namespace Soenneker.Utils.Yaml;
 
 public sealed class YamlUtil : IYamlUtil
 {
+    private static readonly SearchValues<char> _specialLineCharacters = SearchValues.Create("\t\v\f\u0085\u2028\u2029");
     private const string TabIndentReplacement = "  ";
 
     private static readonly ISerializer _serializer = new SerializerBuilder().WithNamingConvention(CamelCaseNamingConvention.Instance)
@@ -222,7 +224,7 @@ public sealed class YamlUtil : IYamlUtil
             int lineEnd = hasNewLine ? lineStart + relativeNewLine : yaml.Length;
             ReadOnlySpan<char> original = yaml.AsSpan(lineStart, lineEnd - lineStart);
             int indentation = CountLeadingWhitespace(original);
-            bool isWhitespace = original.IsWhiteSpace();
+            bool isWhitespace = indentation == original.Length;
             bool inBlockScalar = blockScalarIndent >= 0 && (isWhitespace || indentation > blockScalarIndent);
 
             if (blockScalarIndent >= 0 && !inBlockScalar)
@@ -355,14 +357,20 @@ public sealed class YamlUtil : IYamlUtil
         if (string.IsNullOrWhiteSpace(yaml))
             return string.Empty;
 
-        if (yaml[0] != '\uFEFF')
-        {
-            if (!yaml.AsSpan().ContainsAny('\r', '\t'))
-                return yaml;
-        }
-        else if (!yaml.AsSpan(1).ContainsAny('\r', '\t'))
-            return yaml[1..];
+        int start = yaml[0] == '\uFEFF' ? 1 : 0;
+        int first = yaml.AsSpan(start).IndexOfAny('\r', '\t');
+        if (first < 0)
+            return start == 0 ? yaml : yaml[1..];
 
+        // ReplaceLineEndings also rewrites Unicode separators. Preserve them as scalar content.
+        if (start == 0 && yaml[first] == '\r' && !yaml.AsSpan().ContainsAny(_specialLineCharacters))
+            return yaml.ReplaceLineEndings("\n");
+
+        return NormalizeIndentation(yaml);
+    }
+
+    private static string NormalizeIndentation(string yaml)
+    {
         var requiresNormalization = yaml[0] == '\uFEFF';
         var atLineStart = true;
 
@@ -448,6 +456,14 @@ public sealed class YamlUtil : IYamlUtil
         {
             if (value is List<object?> items)
             {
+                // Without aliases the parser owns an unshared list that can be converted in place.
+                if (recursionStack is null)
+                {
+                    for (int i = 0; i < items.Count; i++)
+                        items[i] = YamlObjectToJsonSafe(items[i], recursionStack);
+                    return items;
+                }
+
                 var result = new List<object?>(items.Count);
                 foreach (object? item in items)
                     result.Add(YamlObjectToJsonSafe(item, recursionStack));
