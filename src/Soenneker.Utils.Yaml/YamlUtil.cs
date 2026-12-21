@@ -355,8 +355,13 @@ public sealed class YamlUtil : IYamlUtil
         if (string.IsNullOrWhiteSpace(yaml))
             return string.Empty;
 
-        if (yaml[0] != '\uFEFF' && !yaml.AsSpan().ContainsAny('\r', '\t'))
-            return yaml;
+        if (yaml[0] != '\uFEFF')
+        {
+            if (!yaml.AsSpan().ContainsAny('\r', '\t'))
+                return yaml;
+        }
+        else if (!yaml.AsSpan(1).ContainsAny('\r', '\t'))
+            return yaml[1..];
 
         var requiresNormalization = yaml[0] == '\uFEFF';
         var atLineStart = true;

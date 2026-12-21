@@ -79,7 +79,7 @@ public sealed class YamlUtilTests : HostedUnitTest
                               - {'index': 2, 'document': {'text': 'Another example'}}
                             """;
 
-        _util.Normalize(yaml).Should().Be(yaml);
+        _util.Normalize(yaml).Should().Be(yaml.ReplaceLineEndings("\n"));
         using JsonDocument document = JsonDocument.Parse(_util.YamlToJson(yaml)!);
         JsonElement examples = document.RootElement.GetProperty("example");
         examples.GetArrayLength().Should().Be(2);
@@ -96,7 +96,7 @@ public sealed class YamlUtilTests : HostedUnitTest
                               `id`: The question ID\n        - `type`: `single_choice` or `multiple_choice`\n"
                             """;
 
-        _util.Normalize(yaml).Should().Be(yaml);
+        _util.Normalize(yaml).Should().Be(yaml.ReplaceLineEndings("\n"));
         using JsonDocument document = JsonDocument.Parse(_util.YamlToJson(yaml)!);
         document.RootElement.GetProperty("description").GetString().Should().Contain("`id`: The question ID");
         document.RootElement.GetProperty("summary").GetString().Should().Be("A plain scalar containing a \" quote");
@@ -419,5 +419,14 @@ public sealed class YamlUtilTests : HostedUnitTest
                   .And.Contain("y")
                   .And.Contain("hello")
                   .And.Contain("items");
+    }
+
+    [Test]
+    [Arguments("\uFEFFa: b\n", "a: b\n")]
+    [Arguments("a: b\rc: d\r", "a: b\nc: d\n")]
+    [Arguments("a: b\r\nc: d\r", "a: b\nc: d\n")]
+    public void IndentationPreservesLineBoundaries(string yaml, string expected)
+    {
+        _util.FixTabsInIndentation(yaml).Should().Be(expected);
     }
 }
