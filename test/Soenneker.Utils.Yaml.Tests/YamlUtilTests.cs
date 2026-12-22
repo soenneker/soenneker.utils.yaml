@@ -42,6 +42,13 @@ public sealed class YamlUtilTests : HostedUnitTest
     }
 
     [Test]
+    public void Normalize_tracks_escaped_quotes_and_block_content_before_repairing_list_values()
+    {
+        const string input = "title: \"first \\\" part\n  inside: keep: text\"\nbody: |-\n  inner: keep: text\nitems:\n  - key: fix: this";
+        _util.Normalize(input).Should().Be("title: \"first \\\" part\n  inside: keep: text\"\nbody: |-\n  inner: keep: text\nitems:\n  - key: \"fix: this\"");
+    }
+
+    [Test]
     public void Normalize_escapes_long_scalars_and_keeps_comments()
     {
         string value = "prefix: " + new string('a', 246) + "😀 café \\path \"quoted\" & <tag>";

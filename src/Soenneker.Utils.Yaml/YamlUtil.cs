@@ -244,13 +244,22 @@ public sealed class YamlUtil : IYamlUtil
             if (blockScalarIndent >= 0 && !inBlockScalar)
                 blockScalarIndent = -1;
 
-            int quoteStart = isWhitespace || inDoubleQuotedScalar || inBlockScalar ? -1 : FindUnsafeScalar(original);
+            int quoteStart = -1;
+            if (!inBlockScalar && !isWhitespace)
+            {
+                int separator = original.IndexOf(':');
+                if (separator >= 0)
+                {
+                    if (!inDoubleQuotedScalar)
+                        quoteStart = FindUnsafeScalar(original, indentation, separator);
 
-            if (!inBlockScalar && IsBlockScalarHeader(original))
-                blockScalarIndent = indentation;
+                    if (IsBlockScalarHeader(original[(separator + 1)..]))
+                        blockScalarIndent = indentation;
+                }
 
-            if (!inBlockScalar && HasOddUnescapedDoubleQuoteCount(original))
-                inDoubleQuotedScalar = !inDoubleQuotedScalar;
+                if (HasOddUnescapedDoubleQuoteCount(original))
+                    inDoubleQuotedScalar = !inDoubleQuotedScalar;
+            }
 
             if (quoteStart >= 0 || (isWhitespace && !original.IsEmpty))
             {
@@ -283,22 +292,26 @@ public sealed class YamlUtil : IYamlUtil
         return count;
     }
 
-    private static bool IsBlockScalarHeader(ReadOnlySpan<char> line)
+    private static bool IsBlockScalarHeader(ReadOnlySpan<char> value)
     {
-        int separator = line.IndexOf(':');
-        if (separator < 0)
-            return false;
-
-        ReadOnlySpan<char> value = line[(separator + 1)..].Trim();
-        return value.SequenceEqual("|") || value.SequenceEqual("|-") || value.SequenceEqual("|+") ||
-               value.SequenceEqual(">") || value.SequenceEqual(">-") || value.SequenceEqual(">+");
+        return value.Trim() is ['|' or '>'] or ['|' or '>', '-' or '+'];
     }
 
     private static bool HasOddUnescapedDoubleQuoteCount(ReadOnlySpan<char> line)
     {
-        int count = 0;
+        int first = 0;
+        if (line.Length >= 24)
+        {
+            first = line.IndexOf('"');
+            if (first < 0)
+                return false;
 
-        for (int i = 0; i < line.Length; i++)
+            if (!line.Contains('\\'))
+                return (line[first..].Count('"') & 1) != 0;
+        }
+
+        int count = 0;
+        for (int i = first; i < line.Length; i++)
         {
             if (line[i] != '"')
                 continue;
@@ -314,13 +327,9 @@ public sealed class YamlUtil : IYamlUtil
         return count % 2 != 0;
     }
 
-    private static int FindUnsafeScalar(ReadOnlySpan<char> line)
+    private static int FindUnsafeScalar(ReadOnlySpan<char> line, int contentStart, int separator)
     {
-        int contentStart = 0;
-        while (contentStart < line.Length && char.IsWhiteSpace(line[contentStart]))
-            contentStart++;
-
-        if (contentStart >= line.Length || line[contentStart] == '#')
+        if (separator + 1 >= line.Length || !char.IsWhiteSpace(line[separator + 1]) || line[contentStart] == '#')
             return -1;
 
         if (line[contentStart] == '-' && contentStart + 1 < line.Length && char.IsWhiteSpace(line[contentStart + 1]))
@@ -329,11 +338,6 @@ public sealed class YamlUtil : IYamlUtil
             while (contentStart < line.Length && char.IsWhiteSpace(line[contentStart]))
                 contentStart++;
         }
-
-        int separatorRelative = line[contentStart..].IndexOf(':');
-        int separator = separatorRelative < 0 ? -1 : contentStart + separatorRelative;
-        if (separator < 0 || separator + 1 >= line.Length || !char.IsWhiteSpace(line[separator + 1]))
-            return -1;
 
         for (int i = contentStart; i < separator; i++)
         {
