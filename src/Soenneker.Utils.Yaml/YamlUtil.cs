@@ -386,10 +386,81 @@ public sealed class YamlUtil : IYamlUtil
         if (start == 0 && yaml[first] == '\r' && !yaml.AsSpan().ContainsAny(_specialLineCharacters))
             return yaml.ReplaceLineEndings("\n");
 
-        return NormalizeIndentation(yaml);
+        ReadOnlySpan<char> text = yaml.AsSpan(start);
+        // For many short lines, one scalar pass is cheaper than repeatedly searching for separators.
+        ReadOnlySpan<char> sample = text.Slice(first, Math.Min(128, text.Length - first));
+        if (sample.Length >= 24 && sample.Count('\t') + sample.Count('\r') > sample.Length / 24)
+            return NormalizeDense(yaml);
+
+        int length = NormalizeIndentation(text, first, default);
+        if (length < 0)
+            return start == 0 ? yaml : yaml[1..];
+
+        return string.Create(length, (yaml, start, first), static (destination, state) =>
+            NormalizeIndentation(state.yaml.AsSpan(state.start), state.first, destination));
     }
 
-    private static string NormalizeIndentation(string yaml)
+    // Measure first, then write unchanged runs directly into the result. A negative
+    // length means all tabs were scalar content and no line endings needed repair.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int NormalizeIndentation(ReadOnlySpan<char> text, int first, Span<char> destination)
+    {
+        int start = 0;
+        int written = 0;
+        int index = first;
+        while (index < text.Length)
+        {
+            bool tab = text[index] == '\t';
+            if (tab)
+            {
+                // The previous replacement ended at a line boundary or in the indentation.
+                int previous = index - 1;
+                while (previous >= start && text[previous] == ' ')
+                    previous--;
+
+                if (previous >= start && text[previous] != '\n')
+                {
+                    int next = text[(index + 1)..].IndexOfAny('\r', '\t');
+                    if (next < 0)
+                        break;
+
+                    index += next + 1;
+                    continue;
+                }
+            }
+
+            int count = index - start;
+            if (!destination.IsEmpty)
+            {
+                text.Slice(start, count).CopyTo(destination[written..]);
+                if (tab)
+                    TabIndentReplacement.CopyTo(destination[(written + count)..]);
+                else
+                    destination[written + count] = '\n';
+            }
+
+            written = checked(written + count + (tab ? TabIndentReplacement.Length : 1));
+            start = index + 1;
+            if (!tab && start < text.Length && text[start] == '\n')
+                start++;
+
+            int offset = text[start..].IndexOfAny('\r', '\t');
+            if (offset < 0)
+                break;
+
+            index = start + offset;
+        }
+
+        if (start == 0)
+            return -1;
+
+        if (!destination.IsEmpty)
+            text[start..].CopyTo(destination[written..]);
+
+        return checked(written + (text.Length - start));
+    }
+
+    private static string NormalizeDense(string yaml)
     {
         var requiresNormalization = yaml[0] == '\uFEFF';
         var atLineStart = true;

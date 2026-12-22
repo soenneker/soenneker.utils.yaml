@@ -20,6 +20,28 @@ public sealed class YamlUtilTests : HostedUnitTest
     }
 
     [Test]
+    public void Tabs_after_content_remain_intact_across_mixed_line_endings()
+    {
+        const string yaml = "\uFEFF  \t\tkey:\t value\t\t\r\n\tchild:\t1\n \t\tlast:\u2028\t2\r\t";
+        _util.FixTabsInIndentation(yaml).Should().Be("      key:\t value\t\t\n  child:\t1\n     last:\u2028\t2\n  ");
+    }
+
+    [Test]
+    public void Sparse_replacements_preserve_long_values_and_inline_tabs()
+    {
+        string value = new string('x', 4096);
+        string yaml = "\uFEFF\tkey: " + value + "\t\t\r\n \tchild:\t" + value + "\r";
+        _util.FixTabsInIndentation(yaml).Should().Be("  key: " + value + "\t\t\n   child:\t" + value + "\n");
+    }
+
+    [Test]
+    public void Scalar_tabs_reuse_the_input_string()
+    {
+        string yaml = "key:\t" + new string('x', 4096) + "\t\t\nnext: \t\t";
+        _util.FixTabsInIndentation(yaml).Should().BeSameAs(yaml);
+    }
+
+    [Test]
     public void Normalize_escapes_long_scalars_and_keeps_comments()
     {
         string value = "prefix: " + new string('a', 246) + "😀 café \\path \"quoted\" & <tag>";
