@@ -6,7 +6,6 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
 namespace Soenneker.Utils.Yaml;
 
@@ -15,27 +14,53 @@ internal static class YamlOpenApiSchemaNormalizer
     internal static JsonObject? Normalize(IDictionary document)
     {
         // A repeated node is shared. Only repeats on the current path indicate cycles.
-        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
-        var active = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        // A true entry is on the current path. Completed nodes stay in the table as false.
+        var visited = new Dictionary<object, bool>(ReferenceEqualityComparer.Instance);
         HashSet<object>? shared = null;
         bool hasCycle = false;
 
-        static IEnumerable Children(object value) => value is IDictionary map ? map.Values : (IList)value;
-
         void Visit(object value)
         {
-            if (!visited.Add(value))
+            if (!visited.TryAdd(value, true))
             {
                 (shared ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(value);
-                hasCycle |= active.Contains(value);
+                hasCycle |= visited[value];
                 return;
             }
 
-            active.Add(value);
-            foreach (object? child in Children(value))
-                if (child is IDictionary or IList)
+            VisitChildren(value, null);
+            visited[value] = false;
+        }
+
+        void VisitChildren(object value, Queue<object>? pending)
+        {
+            void Child(object? child)
+            {
+                if (child is not (IDictionary or IList))
+                    return;
+
+                if (pending is null)
                     Visit(child);
-            active.Remove(value);
+                else if (shared!.Add(child))
+                    pending.Enqueue(child);
+            }
+
+            if (value.GetType() == typeof(Dictionary<object, object>))
+            {
+                foreach (var entry in (Dictionary<object, object?>)value)
+                    Child(entry.Value);
+            }
+            else if (value.GetType() == typeof(List<object>))
+            {
+                foreach (object? child in (List<object?>)value)
+                    Child(child);
+            }
+            else
+            {
+                IEnumerable children = value is IDictionary map ? map.Values : (IList)value;
+                foreach (object? child in children)
+                    Child(child);
+            }
         }
 
         Visit(document);
@@ -43,9 +68,7 @@ internal static class YamlOpenApiSchemaNormalizer
 
         var pending = new Queue<object>(shared);
         while (pending.TryDequeue(out object? container))
-            foreach (object? child in Children(container))
-                if (child is IDictionary or IList && shared.Add(child))
-                    pending.Enqueue(child);
+            VisitChildren(container, pending);
 
         var names = new Dictionary<object, string>(ReferenceEqualityComparer.Instance);
         var schemas = new JsonObject();
@@ -59,12 +82,7 @@ internal static class YamlOpenApiSchemaNormalizer
         string Name(object value, string hint)
         {
             if (names.TryGetValue(value, out string? name)) return name;
-            string stem = "Yaml_" + Regex.Replace(hint, "[^a-zA-Z0-9_]", "_");
-            if (stem.Length > 100) stem = stem[..100];
-            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
-            SHA256.HashData(Encoding.UTF8.GetBytes(hint), digest);
-            string hash = Convert.ToHexString(digest[..5]);
-            name = stem + "_" + hash;
+            name = CreateSchemaName(hint);
             while (!usedNames.Add(name)) name += "Value";
             names[value] = name;
             return name;
@@ -115,9 +133,9 @@ internal static class YamlOpenApiSchemaNormalizer
             {
                 string key = Convert.ToString(entry.Key, CultureInfo.InvariantCulture)!;
                 object? child = entry.Value;
-                string next = hint + "_" + key;
                 if (key is "properties" or "patternProperties" or "$defs" or "definitions" or "dependentSchemas" && child is IDictionary fields)
                 {
+                    string next = hint + "_" + key;
                     var values = new JsonObject();
                     foreach (DictionaryEntry field in fields)
                     {
@@ -129,12 +147,13 @@ internal static class YamlOpenApiSchemaNormalizer
                 else if (key is "oneOf" or "anyOf" or "allOf" or "prefixItems" && child is IList branches)
                 {
                     var array = new JsonArray();
+                    string next = hint + "_" + key;
                     foreach (object? branch in branches)
                         array.Add(Schema(branch, next + array.Count));
                     result[key] = array;
                 }
                 else if (key is "items" or "additionalProperties" or "not" or "contains" or "propertyNames" or "if" or "then" or "else" or "unevaluatedProperties" or "unevaluatedItems" or "contentSchema")
-                    result[key] = Schema(child, next);
+                    result[key] = Schema(child, hint + "_" + key);
                 else result[key] = Plain(child);
             }
             return name == null ? result : new JsonObject { ["$ref"] = Reference(name) };
@@ -173,5 +192,34 @@ internal static class YamlOpenApiSchemaNormalizer
             output["components"]!["schemas"] = schemas;
         }
         return output;
+    }
+
+    private static string CreateSchemaName(string hint)
+    {
+        const string prefix = "Yaml_";
+        int stemLength = Math.Min(100, prefix.Length + hint.Length);
+        return string.Create(stemLength + 11, hint, static (destination, source) =>
+        {
+            prefix.CopyTo(destination);
+            for (int i = prefix.Length; i < destination.Length - 11; i++)
+            {
+                char c = source[i - prefix.Length];
+                destination[i] = char.IsAsciiLetterOrDigit(c) ? c : '_';
+            }
+
+            destination[^11] = '_';
+            // The suffix covers the full hint, including any truncated characters.
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            if (source.Length <= 256)
+            {
+                Span<byte> bytes = stackalloc byte[3 * source.Length];
+                int count = Encoding.UTF8.GetBytes(source, bytes);
+                SHA256.HashData(bytes[..count], digest);
+            }
+            else
+                SHA256.HashData(Encoding.UTF8.GetBytes(source), digest);
+
+            Convert.TryToHexString(digest[..5], destination[^10..], out _);
+        });
     }
 }

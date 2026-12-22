@@ -65,4 +65,21 @@ public sealed class YamlOpenApiAliasTests : HostedUnitTest
         child["properties"]!["child"]!["$ref"]!.GetValue<string>().Should().Be(reference);
         child["properties"]!.AsObject().ContainsKey("$ref").Should().BeFalse();
     }
+
+    [Test]
+    public void Shared_acyclic_schema_aliases_remain_expanded()
+    {
+        const string yaml = """
+            openapi: 3.0.3
+            components:
+              schemas:
+                Original: &original
+                  type: string
+                  enum: [one, two]
+                Copy: *original
+            """;
+        JsonNode schemas = JsonNode.Parse(_util.YamlToJson(yaml)!)!["components"]!["schemas"]!;
+        schemas["Copy"]!["enum"]![1]!.GetValue<string>().Should().Be("two");
+        schemas["Copy"]!["$ref"].Should().BeNull();
+    }
 }
