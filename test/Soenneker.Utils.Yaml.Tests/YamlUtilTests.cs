@@ -20,6 +20,16 @@ public sealed class YamlUtilTests : HostedUnitTest
     }
 
     [Test]
+    public void Normalize_escapes_long_scalars_and_keeps_comments()
+    {
+        string value = "prefix: " + new string('a', 246) + "😀 café \\path \"quoted\" & <tag>";
+        string yaml = $"title: {value}  # note\ndetail: more: text\n";
+        string expected = $"title: {JsonSerializer.Serialize(value)} # note\ndetail: \"more: text\"\n";
+
+        _util.Normalize(yaml).Should().Be(expected);
+    }
+
+    [Test]
     public void Nested_sequences_preserve_values_and_mapping_keys()
     {
         using var json = JsonDocument.Parse(_util.YamlToJson("items:\n  - [1, 2]\n  - [{key: value}, null]")!);

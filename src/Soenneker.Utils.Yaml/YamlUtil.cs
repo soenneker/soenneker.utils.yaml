@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -230,9 +231,7 @@ public sealed class YamlUtil : IYamlUtil
             if (blockScalarIndent >= 0 && !inBlockScalar)
                 blockScalarIndent = -1;
 
-            string? normalized = isWhitespace
-                ? original.Length == 0 ? null : string.Empty
-                : inDoubleQuotedScalar || inBlockScalar ? null : QuoteUnsafePlainMappingScalar(original);
+            int quoteStart = isWhitespace || inDoubleQuotedScalar || inBlockScalar ? -1 : FindUnsafeScalar(original);
 
             if (!inBlockScalar && IsBlockScalarHeader(original))
                 blockScalarIndent = indentation;
@@ -240,7 +239,7 @@ public sealed class YamlUtil : IYamlUtil
             if (!inBlockScalar && HasOddUnescapedDoubleQuoteCount(original))
                 inDoubleQuotedScalar = !inDoubleQuotedScalar;
 
-            if (builder == null && normalized is not null)
+            if (builder == null && (quoteStart >= 0 || (isWhitespace && !original.IsEmpty)))
             {
                 builder = new StringBuilder(yaml.Length + 16);
                 builder.Append(yaml.AsSpan(0, lineStart));
@@ -248,10 +247,10 @@ public sealed class YamlUtil : IYamlUtil
 
             if (builder != null)
             {
-                if (normalized is null)
+                if (quoteStart >= 0)
+                    AppendQuotedScalar(builder, original, quoteStart);
+                else if (!isWhitespace)
                     builder.Append(original);
-                else
-                    builder.Append(normalized);
 
                 if (hasNewLine)
                     builder.Append('\n');
@@ -305,14 +304,14 @@ public sealed class YamlUtil : IYamlUtil
         return count % 2 != 0;
     }
 
-    private static string? QuoteUnsafePlainMappingScalar(ReadOnlySpan<char> line)
+    private static int FindUnsafeScalar(ReadOnlySpan<char> line)
     {
         int contentStart = 0;
         while (contentStart < line.Length && char.IsWhiteSpace(line[contentStart]))
             contentStart++;
 
         if (contentStart >= line.Length || line[contentStart] == '#')
-            return null;
+            return -1;
 
         if (line[contentStart] == '-' && contentStart + 1 < line.Length && char.IsWhiteSpace(line[contentStart + 1]))
         {
@@ -324,12 +323,12 @@ public sealed class YamlUtil : IYamlUtil
         int separatorRelative = line[contentStart..].IndexOf(':');
         int separator = separatorRelative < 0 ? -1 : contentStart + separatorRelative;
         if (separator < 0 || separator + 1 >= line.Length || !char.IsWhiteSpace(line[separator + 1]))
-            return null;
+            return -1;
 
         for (int i = contentStart; i < separator; i++)
         {
             if (char.IsWhiteSpace(line[i]))
-                return null;
+                return -1;
         }
 
         int valueStart = separator + 1;
@@ -337,19 +336,29 @@ public sealed class YamlUtil : IYamlUtil
             valueStart++;
 
         if (valueStart >= line.Length || line[valueStart] is '\'' or '"' or '|' or '>' or '[' or '{' or '&' or '*' or '!' or '#')
-            return null;
+            return -1;
 
-        int unsafeColon = line[valueStart..].IndexOf(": ", StringComparison.Ordinal);
-        if (unsafeColon < 0)
-            return null;
+        return line[valueStart..].Contains(": ", StringComparison.Ordinal) ? valueStart : -1;
+    }
 
-        int relativeCommentStart = line[valueStart..].IndexOf(" #", StringComparison.Ordinal);
-        int commentStart = relativeCommentStart < 0 ? -1 : valueStart + relativeCommentStart;
-        ReadOnlySpan<char> value = (commentStart >= 0 ? line[valueStart..commentStart] : line[valueStart..]).TrimEnd();
-        ReadOnlySpan<char> comment = commentStart >= 0 ? line[commentStart..] : ReadOnlySpan<char>.Empty;
-        string quoted = JsonSerializer.Serialize(value.ToString());
+    private static void AppendQuotedScalar(StringBuilder builder, ReadOnlySpan<char> line, int valueStart)
+    {
+        ReadOnlySpan<char> tail = line[valueStart..];
+        int comment = tail.IndexOf(" #", StringComparison.Ordinal);
+        ReadOnlySpan<char> value = (comment < 0 ? tail : tail[..comment]).TrimEnd();
 
-        return string.Concat(line[..valueStart], quoted, comment);
+        builder.Append(line[..valueStart]).Append('"');
+        // Use the default JSON encoder directly so repaired lines need no intermediate strings.
+        Span<char> buffer = stackalloc char[256];
+        while (!value.IsEmpty)
+        {
+            JavaScriptEncoder.Default.Encode(value, buffer, out int consumed, out int written);
+            builder.Append(buffer[..written]);
+            value = value[consumed..];
+        }
+        builder.Append('"');
+        if (comment >= 0)
+            builder.Append(tail[comment..]);
     }
 
     public string FixTabsInIndentation(string? yaml)
