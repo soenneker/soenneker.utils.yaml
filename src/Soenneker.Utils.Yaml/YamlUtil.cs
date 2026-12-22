@@ -213,7 +213,20 @@ public sealed class YamlUtil : IYamlUtil
 
     private static string NormalizeYamlLines(string yaml)
     {
-        StringBuilder? builder = null;
+        var builder = new PooledStringBuilder(stackalloc char[256]);
+        try
+        {
+            return NormalizeYamlLinesCore(yaml, ref builder);
+        }
+        finally
+        {
+            builder.Dispose();
+        }
+    }
+
+    private static string NormalizeYamlLinesCore(string yaml, ref PooledStringBuilder builder)
+    {
+        int copied = 0;
         bool inDoubleQuotedScalar = false;
         int blockScalarIndent = -1;
         int lineStart = 0;
@@ -239,21 +252,14 @@ public sealed class YamlUtil : IYamlUtil
             if (!inBlockScalar && HasOddUnescapedDoubleQuoteCount(original))
                 inDoubleQuotedScalar = !inDoubleQuotedScalar;
 
-            if (builder == null && (quoteStart >= 0 || (isWhitespace && !original.IsEmpty)))
+            if (quoteStart >= 0 || (isWhitespace && !original.IsEmpty))
             {
-                builder = new StringBuilder(yaml.Length + 16);
-                builder.Append(yaml.AsSpan(0, lineStart));
-            }
-
-            if (builder != null)
-            {
+                if (copied == 0 && quoteStart >= 0)
+                    builder.EnsureCapacity(yaml.Length);
+                builder.Append(yaml.AsSpan(copied, lineStart - copied));
                 if (quoteStart >= 0)
-                    AppendQuotedScalar(builder, original, quoteStart);
-                else if (!isWhitespace)
-                    builder.Append(original);
-
-                if (hasNewLine)
-                    builder.Append('\n');
+                    AppendQuotedScalar(ref builder, original, quoteStart);
+                copied = lineEnd;
             }
 
             if (!hasNewLine)
@@ -262,7 +268,11 @@ public sealed class YamlUtil : IYamlUtil
             lineStart = lineEnd + 1;
         }
 
-        return builder?.ToString() ?? yaml;
+        if (copied == 0)
+            return yaml;
+
+        builder.Append(yaml.AsSpan(copied));
+        return builder.ToString();
     }
 
     private static int CountLeadingWhitespace(ReadOnlySpan<char> line)
@@ -341,13 +351,14 @@ public sealed class YamlUtil : IYamlUtil
         return line[valueStart..].Contains(": ", StringComparison.Ordinal) ? valueStart : -1;
     }
 
-    private static void AppendQuotedScalar(StringBuilder builder, ReadOnlySpan<char> line, int valueStart)
+    private static void AppendQuotedScalar(ref PooledStringBuilder builder, ReadOnlySpan<char> line, int valueStart)
     {
         ReadOnlySpan<char> tail = line[valueStart..];
         int comment = tail.IndexOf(" #", StringComparison.Ordinal);
         ReadOnlySpan<char> value = (comment < 0 ? tail : tail[..comment]).TrimEnd();
 
-        builder.Append(line[..valueStart]).Append('"');
+        builder.Append(line[..valueStart]);
+        builder.Append('"');
         // Use the default JSON encoder directly so repaired lines need no intermediate strings.
         Span<char> buffer = stackalloc char[256];
         while (!value.IsEmpty)
